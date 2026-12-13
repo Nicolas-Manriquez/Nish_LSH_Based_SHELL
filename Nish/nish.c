@@ -114,7 +114,7 @@ int lsh_help(char **args);
 int lsh_exit(char **args);
 int lsh_list(char **args);
 int lsh_cdmk(char **args);
-int lsh_Kill_NicoRodriguez(char **args);
+int lsh_KNR(char **args);
 
 /*
   List of builtin commands, followed by their corresponding functions.
@@ -125,7 +125,7 @@ char *builtin_str[] = {
   "exit",
   "list",
   "cdmk",
-  "Kill_NicoRodriguez"	  
+  "KNR"	  
 };
 
 int (*builtin_func[]) (char **) = {
@@ -134,7 +134,7 @@ int (*builtin_func[]) (char **) = {
   &lsh_exit,
   &lsh_list,
   &lsh_cdmk,
-  &lsh_Kill_NicoRodriguez
+  &lsh_KNR
 };
 
 int lsh_num_builtins() {
@@ -156,7 +156,7 @@ int lsh_cd(char **args){
   return 1;
 }
 // Uso: Kill_NicoRodriguez destinatario@dominio.com
-int lsh_Kill_NicoRodriguez(char **args){
+int lsh_KNR(char **args){
   const char *url = getenv("NISH_SMTP_URL");   // ej: smtps://smtp.gmail.com:465
   const char *user = getenv("NISH_SMTP_USER");
   const char *pass = getenv("NISH_SMTP_PASS"); // contraseña de aplicación
