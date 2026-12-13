@@ -18,6 +18,12 @@ int lsh_execute(char **args);
 int main(int argc, char **argv){
   // Load config files, if any.
 
+  // "nish KNR a@b.com" ejecuta un solo comando y sale.
+  if (argc > 1) {
+    lsh_execute(argv + 1);
+    return EXIT_SUCCESS;
+  }
+
   // Run command loop.
   lsh_loop();
 
@@ -155,15 +161,23 @@ int lsh_cd(char **args){
   printf("%s\n", args[1]);
   return 1;
 }
-// Uso: Kill_NicoRodriguez destinatario@dominio.com
+// Uso: KNR destinatario@dominio.com [archivo...]
 int lsh_KNR(char **args){
   const char *url = getenv("NISH_SMTP_URL");   // ej: smtps://smtp.gmail.com:465
   const char *user = getenv("NISH_SMTP_USER");
   const char *pass = getenv("NISH_SMTP_PASS"); // contraseña de aplicación
   if (!args[1] || !url || !user || !pass) {
-    fprintf(stderr, "Uso: Kill_NicoRodriguez <destinatario>\n"
+    fprintf(stderr, "Uso: KNR <destinatario> [archivo...]\n"
                     "Requiere NISH_SMTP_URL, NISH_SMTP_USER y NISH_SMTP_PASS\n");
     return 1;
+  }
+
+  for (int i = 2; args[i]; i++) {
+    struct stat st;
+    if (stat(args[i], &st) != 0 || !S_ISREG(st.st_mode) || access(args[i], R_OK) != 0) {
+      fprintf(stderr, "lsh: no se puede adjuntar \"%s\"\n", args[i]);
+      return 1;
+    }
   }
 
   char path[] = "/tmp/nish_XXXXXX";
@@ -180,11 +194,14 @@ int lsh_KNR(char **args){
 
   // El mensaje completo: cabeceras + lo escrito en el editor.
   FILE *text = fopen(path, "r");
-  FILE *body = tmpfile(); // libcurl lee de aquí con fread
+  char *mensaje = NULL;
+  size_t largo = 0;
+  FILE *body = open_memstream(&mensaje, &largo);
+  struct curl_slist *headers = NULL;
   int c, escrito = 0;
   if (text && body) {
-    char *line = NULL;
-    size_t cap = 0;
+    char *line = NULL, *subject = NULL, *para = NULL, *de = NULL;
+    size_t cap = 0, n;
     const char *asunto = "";
     if (getline(&line, &cap, text) != -1 && strncmp(line, "Asunto:", 7) == 0) {
       line[strcspn(line, "\r\n")] = '\0';
@@ -192,17 +209,25 @@ int lsh_KNR(char **args){
     } else {
       rewind(text); // borraron la línea del asunto: todo es mensaje
     }
-    fprintf(body, "To: %s\nFrom: %s\nSubject: ", args[1], user);
+
+    FILE *h = open_memstream(&subject, &n);
+    fputs("Subject: ", h);
     if (*asunto) {
       // RFC 2047 para que las tildes lleguen bien.
       // shortcut: una sola palabra codificada; dividirla si un cliente corta asuntos largos.
-      fputs("=?UTF-8?Q?", body);
+      fputs("=?UTF-8?Q?", h);
       for (const unsigned char *p = (const unsigned char *)asunto; *p; p++)
-        fprintf(body, "=%02X", *p);
-      fputs("?=", body);
+        fprintf(h, "=%02X", *p);
+      fputs("?=", h);
     }
-    fputs("\nMIME-Version: 1.0\nContent-Type: text/plain; charset=UTF-8\n\n", body);
-    free(line);
+    fclose(h);
+    h = open_memstream(&para, &n); fprintf(h, "To: %s", args[1]); fclose(h);
+    h = open_memstream(&de, &n); fprintf(h, "From: %s", user); fclose(h);
+    headers = curl_slist_append(headers, para);
+    headers = curl_slist_append(headers, de);
+    headers = curl_slist_append(headers, subject);
+    free(para); free(de); free(subject); free(line);
+
     int primero = 1;
     while ((c = fgetc(text)) != EOF) {
       if (primero && c == '\n') { primero = 0; continue; } // línea en blanco separadora
@@ -210,18 +235,29 @@ int lsh_KNR(char **args){
       if (!isspace(c)) escrito = 1;
       fputc(c, body);
     }
-    rewind(body);
   }
   if (text) fclose(text);
+  if (body) fclose(body);
   unlink(path);
   if (!escrito) {
     fprintf(stderr, "Mensaje vacío, no se envía nada.\n");
-    if (body) fclose(body);
+    curl_slist_free_all(headers);
+    free(mensaje);
     return 1;
   }
 
   CURL *curl = curl_easy_init();
   if (curl) {
+    curl_mime *mime = curl_mime_init(curl);
+    curl_mimepart *part = curl_mime_addpart(mime);
+    CURLcode res = curl_mime_data(part, mensaje, largo);
+    curl_mime_type(part, "text/plain; charset=UTF-8");
+    for (int i = 2; args[i] && res == CURLE_OK; i++) {
+      part = curl_mime_addpart(mime);
+      res = curl_mime_filedata(part, args[i]);
+      curl_mime_encoder(part, "base64");
+    }
+
     struct curl_slist *to = curl_slist_append(NULL, args[1]);
     curl_easy_setopt(curl, CURLOPT_URL, url);
     curl_easy_setopt(curl, CURLOPT_USERNAME, user);
@@ -229,21 +265,23 @@ int lsh_KNR(char **args){
     curl_easy_setopt(curl, CURLOPT_USE_SSL, (long)CURLUSESSL_ALL);
     curl_easy_setopt(curl, CURLOPT_MAIL_FROM, user);
     curl_easy_setopt(curl, CURLOPT_MAIL_RCPT, to);
-    curl_easy_setopt(curl, CURLOPT_READDATA, body);
-    curl_easy_setopt(curl, CURLOPT_UPLOAD, 1L);
+    curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
+    curl_easy_setopt(curl, CURLOPT_MIMEPOST, mime);
     curl_easy_setopt(curl, CURLOPT_CRLF, 1L); // SMTP exige \r\n
 
-    CURLcode res = curl_easy_perform(curl);
+    if (res == CURLE_OK) res = curl_easy_perform(curl);
     if (res != CURLE_OK)
       fprintf(stderr, "Error al enviar correo: %s\n", curl_easy_strerror(res));
     else
       printf("Correo enviado correctamente.\n");
     curl_slist_free_all(to);
+    curl_mime_free(mime);
   } else {
     fprintf(stderr, "lsh: no se pudo preparar el correo\n");
   }
   curl_easy_cleanup(curl);
-  fclose(body);
+  curl_slist_free_all(headers);
+  free(mensaje);
   return 1;
 }
 int lsh_list(char **args){
